@@ -21,7 +21,7 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cmake -S . -B build
       - run: cmake --build build -j
       - run: ctest --test-dir build --output-on-failure
@@ -34,13 +34,16 @@ jobs:
     needs: core-linux
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Core tests with Apple Clang
         run: |
           cmake -S . -B build-core
           cmake --build build-core -j
           ctest --test-dir build-core --output-on-failure
+
+      - name: Install the Metal shader compiler
+        run: xcodebuild -downloadComponent MetalToolchain
 
       - name: Generate the Xcode project
         run: |
