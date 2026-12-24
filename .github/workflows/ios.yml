@@ -1,0 +1,92 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-linux:
+    name: Core tests (x86-64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build
+      - run: cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure
+
+  ios:
+    name: Core tests (arm64) and IPA
+    runs-on: macos-26
+    needs: core-linux
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Core tests on Apple Silicon (includes cross-platform determinism)
+        run: |
+          cmake -S . -B build-core
+          cmake --build build-core -j
+          ctest --test-dir build-core --output-on-failure
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+
+      - name: Build for iPhone without signing
+        run: |
+          set -o pipefail
+          xcodebuild -project iEvo.xcodeproj -scheme iEvo -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee xcodebuild.log | grep -E "error:|warning: unre|BUILD" || {
+              grep -E "error:" xcodebuild.log | sort -u | head -20 | sed 's/^/::error::/'
+              exit 1
+            }
+
+      - name: Package the IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/iEvo.app dist/Payload/
+          (cd dist && zip -qry iEvo-unsigned.ipa Payload && rm -rf Payload)
+          ls -lh dist
+
+      - name: Launch in a simulator and take screenshots
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -m1 -E "iPhone" | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcodebuild -project iEvo.xcodeproj -scheme iEvo -configuration Release \
+            -sdk iphonesimulator -destination "id=$UDID" -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO build | grep -E "error:|BUILD"
+          xcrun simctl install "$UDID" build-sim/Build/Products/Release-iphonesimulator/iEvo.app
+          SIMCTL_CHILD_IEVO_DEMO=1 xcrun simctl launch "$UDID" com.docevega.ievo
+          sleep 20
+          xcrun simctl io "$UDID" screenshot dist/screenshot-early.png
+          sleep 90
+          xcrun simctl io "$UDID" screenshot dist/screenshot-later.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iEvo-ipa
+          path: dist/
+
+      - name: Publish to the rolling "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Unsigned build of ${GITHUB_SHA::7}. Sign and install it with Sideloadly or AltStore (see README)."
+          gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "Latest build" --notes "$NOTES"
+          gh release upload latest dist/* --clobber
+          gh release edit latest --notes "$NOTES"

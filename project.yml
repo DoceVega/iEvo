@@ -1,0 +1,36 @@
+name: iEvo
+options:
+  bundleIdPrefix: com.docevega
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CLANG_CXX_LANGUAGE_STANDARD: c++17
+    CLANG_CXX_LIBRARY: libc++
+    # Keep floating point identical to the desktop builds used for experiments.
+    OTHER_CPLUSPLUSFLAGS: ["$(inherited)", "-ffp-contract=off", "-fno-fast-math"]
+    GCC_OPTIMIZATION_LEVEL: "3"
+targets:
+  iEvo:
+    type: application
+    platform: iOS
+    sources:
+      - app/Sources
+      - app/Assets.xcassets
+      - path: core/src
+      - path: core/include
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.docevega.ievo
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_OBJC_BRIDGING_HEADER: app/Sources/Bridging.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/core/include"]
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+        INFOPLIST_KEY_UIFileSharingEnabled: true
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: true
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
