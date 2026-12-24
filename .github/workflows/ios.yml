@@ -14,8 +14,12 @@ concurrency:
 
 jobs:
   core-linux:
-    name: Core tests (x86-64)
-    runs-on: ubuntu-24.04
+    name: Core tests (${{ matrix.runner }})
+    strategy:
+      matrix:
+        # x86-64 and arm64 must reproduce the same golden hash.
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build
@@ -23,14 +27,16 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
 
   ios:
-    name: Core tests (arm64) and IPA
-    runs-on: macos-26
+    name: IPA (macOS)
+    # The Apple Silicon pool can leave jobs unassigned for 15 minutes and drop them.
+    # The Intel runner builds the same arm64 iPhone binary.
+    runs-on: macos-26-intel
     needs: core-linux
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
-      - name: Core tests on Apple Silicon (includes cross-platform determinism)
+      - name: Core tests with Apple Clang
         run: |
           cmake -S . -B build-core
           cmake --build build-core -j
