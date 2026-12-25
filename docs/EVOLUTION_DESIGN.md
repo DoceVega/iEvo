@@ -1,5 +1,32 @@
 # Evolution design
 
+## Version 2
+
+This section replaces anything below that contradicts it.
+
+- World: 480 m, seven regions with their own temperature and plants; day (240 s), year (1440 s),
+  water level, and disasters (cold snap, heatwave, drought, flood, wildfire).
+- Genome: armor, spike and coat organs per part gene (with mass), and 18 traits, each with a
+  running cost. Plants have genes too and compete and seed.
+- Selection pressures: hunger, predators, temperature, disease, poison, age, disasters.
+  Camouflage depends on the region; mate choice can favour display.
+- Guards: 220 founders, cap 400, floor 30.
+- Saves from version 1 cannot be loaded.
+
+### Measured (5 seeds, 60 simulated minutes, predation on and off)
+
+| Seed | Spikes on | Spikes off | Armor on | Armor off |
+|---|---|---|---|---|
+| 1 | 0.104 | 0.097 | 0.097 | 0.081 |
+| 2 | 0.195 | 0.047 | 0.149 | 0.084 |
+| 3 | 0.118 | 0.057 | 0.046 | 0.113 |
+| 4 | 0.033 | 0.057 | 0.139 | 0.068 |
+| 5 | 0.115 | 0.054 | 0.041 | 0.086 |
+
+With predation on, predators caused 18-28 % of deaths. Mean spike level was higher with predation
+(0.11 against 0.06) but not in every seed. Armor shows no clear effect. In the one end-of-run
+region summary checked, the snowfields were empty. Flight has not evolved.
+
 ## Genome
 
 **Body graph** (a developmental encoding). Up to 10 *part genes* (length, thickness, membrane

@@ -1,7 +1,7 @@
 # iEvo
 
 An artificial life laboratory for iPhone. Creatures grow bodies from genes, run an evolved neural
-network in every body segment, live in a physical 2.5D world, eat, breed, die and speciate. There
+network in every body segment, live in a physical 2.5D world, eat, breed, die and speciate. Seven regions, day and night, disasters, evolving plants, predators and disease. There
 is no fitness function and there are no creature templates.
 
 ## Install on your iPhone from Windows
@@ -26,6 +26,8 @@ Needs iOS 17 or later. With a free Apple ID the app stops opening after 7 days: 
 Evolution is slow to watch at 1×. Use Max for a while, then slow down and look.
 
 ## What to expect
+
+Version 2 runs much slower than version 1, and version 1 save files cannot be loaded.
 
 Locomotion usually improves within the first simulated hour, and different seeds end up as
 hoppers, swimmers, grazers or meat eaters. Flight is physically possible here but **has not

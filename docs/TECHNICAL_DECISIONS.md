@@ -15,6 +15,9 @@
 
 ## Performance
 
+Version 2 is much heavier: about 10-12x real time per core with 100-400 creatures on the build
+machine. The figure below is for version 1. Version 2 has not been measured on an iPhone.
+
 On a 2-core x86-64 build machine, a 160-creature world runs at roughly 70× real time or better.
 **Not measured on an iPhone**; the status bar shows the achieved speed.
 

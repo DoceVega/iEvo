@@ -1,5 +1,8 @@
 # Roadmap
 
+Version 2 added temperature, day and night, evolving plants, body contact, predation defences
+and disease. Next: measure speed on a real iPhone, make cold regions livable, fix sky artifacts.
+
 ## State of the original milestones
 
 | # | Milestone | State |
