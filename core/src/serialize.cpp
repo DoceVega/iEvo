@@ -8,7 +8,7 @@ namespace ievo {
 namespace {
 
 constexpr uint32_t kMagic = 0x4F564569;  // "iEVO"
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 
 struct Archive {
     std::vector<uint8_t>* out = nullptr;
@@ -42,12 +42,13 @@ struct Archive {
     void io(Vec2& v) { io(v.x); io(v.y); }
     void io(Config& c) {
         io(c.seed); io(c.founders); io(c.maxPopulation); io(c.minPopulation);
-        io(c.mutationRate); io(c.foodDensity); io(c.wind);
-        io(c.lifetimeLearning); io(c.sexual); io(c.seedBank); io(c.juvenileGrace);
+        io(c.mutationRate); io(c.foodDensity); io(c.wind); io(c.disasters); io(c.predation); io(c.climate);
+        io(c.lifetimeLearning); io(c.sexual); io(c.seedBank); io(c.juvenileGrace); io(c.disease);
     }
     void io(PartGene& p) {
         io(p.id); io(p.length); io(p.thickness); io(p.span); io(p.density); io(p.grip); io(p.eye);
         io(p.strength); io(p.jointRange); io(p.tagA); io(p.tagB); io(p.hue); io(p.maxRepeat);
+        io(p.armor); io(p.spike); io(p.coat);
     }
     void io(LinkGene& l) {
         io(l.id); io(l.from); io(l.to); io(l.atProximal); io(l.angle); io(l.scale); io(l.phase); io(l.enabled);
@@ -56,8 +57,7 @@ struct Archive {
     void io(ConnGene& c) { io(c.innov); io(c.from); io(c.to); io(c.weight); io(c.plasticity); io(c.enabled); }
     void io(Genome& g) {
         io(g.parts); io(g.links); io(g.nodes); io(g.conns);
-        Traits& t = g.traits;
-        io(t.diet); io(t.invest); io(t.threshold); io(t.frequency); io(t.mutability);
+        for (auto& r : kTraitRanges) io(g.traits.*r.field);
     }
     void io(Particle& p) {
         io(p.p); io(p.prev); io(p.v); io(p.mass); io(p.invMass); io(p.radius); io(p.grip); io(p.contact);
@@ -65,7 +65,7 @@ struct Archive {
     void io(Segment& s) {
         io(s.a); io(s.b); io(s.parent); io(s.gene); io(s.length); io(s.adultLength); io(s.thickness);
         io(s.span); io(s.mass); io(s.density); io(s.phase); io(s.flap); io(s.flapRate); io(s.flapTarget);
-        io(s.flapTorque); io(s.depth);
+        io(s.flapTorque); io(s.depth); io(s.armor); io(s.spike); io(s.coat);
     }
     void io(Joint& j) {
         io(j.o); io(j.j); io(j.c); io(j.segment); io(j.rest); io(j.range); io(j.maxTorque);
@@ -74,6 +74,7 @@ struct Archive {
     void io(Body& b) {
         io(b.particles); io(b.segments); io(b.joints);
         io(b.adultMass); io(b.mass); io(b.membraneArea); io(b.eyeRange); io(b.work);
+        io(b.surface); io(b.coat); io(b.armor); io(b.spike);
     }
     void io(Brain::Link& l) { io(l.from); io(l.to); io(l.weight); io(l.plasticity); }
     void io(Brain& b) { io(b.nodeCount); io(b.bias); io(b.links); io(b.state); io(b.weights); }
@@ -89,13 +90,20 @@ struct Archive {
         io(c.energy); io(c.age); io(c.lifespan); io(c.growth); io(c.cooldown); io(c.turnCooldown);
         io(c.biteCooldown); io(c.grace); io(c.clock); io(c.lastX); io(c.facing); io(c.dead);
         io(c.wantTurn); io(c.behaviour); io(c.center);
+        io(c.health); io(c.sick); io(c.virulence); io(c.immuneFor);
+        io(c.lostCold); io(c.lostHeat); io(c.lostSick); io(c.lostPoison); io(c.lostFire); io(c.hurtByBite);
     }
-    void io(Food& f) {
-        io(f.x); io(f.y); io(f.homeX); io(f.homeY); io(f.energy); io(f.timer); io(f.type); io(f.alive);
+    void io(Item& f) {
+        io(f.x); io(f.y); io(f.homeX); io(f.energy); io(f.timer); io(f.type); io(f.alive);
+    }
+    void io(Plant& p) {
+        io(p.x); io(p.y); io(p.energy); io(p.age); io(p.lifespan);
+        io(p.genes.height); io(p.genes.tough); io(p.genes.toxin); io(p.genes.preferred); io(p.genes.hue);
+        io(p.generation); io(p.dead);
     }
     void io(Record& r) {
         io(r.id); io(r.parentA); io(r.parentB); io(r.species); io(r.generation); io(r.mutations);
-        io(r.offspring); io(r.childRecords); io(r.birth); io(r.death); io(r.genome);
+        io(r.offspring); io(r.childRecords); io(r.birth); io(r.death); io(r.cause); io(r.genome);
     }
     void io(Species& s) {
         io(s.id); io(s.parent); io(s.living); io(s.total); io(s.birth); io(s.extinct); io(s.hue);
@@ -104,14 +112,18 @@ struct Archive {
     void io(Sample& s) {
         io(s.time); io(s.population); io(s.species); io(s.segments); io(s.mass); io(s.membrane);
         io(s.diet); io(s.airborne); io(s.aquatic); io(s.speed); io(s.generation); io(s.births);
-        io(s.deaths); io(s.bodyPlans);
+        io(s.deaths); io(s.bodyPlans); io(s.armor); io(s.spike); io(s.coat); io(s.jaw); io(s.night);
+        io(s.camouflage); io(s.plantToxin); io(s.plantTough); io(s.plantHeight); io(s.plants);
+        for (auto& d : s.died) io(d);
     }
     void io(SeedEntry& e) { io(e.key); io(e.score); io(e.genome); }
 
     void world(World& w) {
         io(w.config); io(w.rng.s); io(w.time); io(w.tick); io(w.nextId); io(w.nextSpecies);
         io(w.births); io(w.deaths); io(w.reseeds); io(w.randomFounders); io(w.crossovers);
-        io(w.terrain); io(w.food); io(w.creatures); io(w.species); io(w.history);
+        io(w.event.type); io(w.event.start); io(w.event.duration); io(w.event.x); io(w.event.radius); io(w.nextEvent);
+        for (auto& d : w.died) io(d);
+        io(w.terrain); io(w.plants); io(w.items); io(w.creatures); io(w.species); io(w.history);
         for (auto& m : w.mutationStats) { io(m.deaths); io(m.offspring); }
         io(w.bank);
         std::vector<Record> list;
@@ -174,7 +186,10 @@ bool World::load(const std::vector<uint8_t>& data) {
     a.io(version);
     if (!a.ok || magic != kMagic || version != kVersion) return false;
     int threads = config.threads;
-    World copy(Config{0, 0, 0, 0, 1});
+    Config empty;
+    empty.founders = 0;
+    empty.foodDensity = 0;
+    World copy(empty);
     a.world(copy);
     if (!a.ok || copy.terrain.empty()) return false;
     config = copy.config;
@@ -190,7 +205,11 @@ bool World::load(const std::vector<uint8_t>& data) {
     randomFounders = copy.randomFounders;
     crossovers = copy.crossovers;
     terrain = std::move(copy.terrain);
-    food = std::move(copy.food);
+    plants = std::move(copy.plants);
+    items = std::move(copy.items);
+    event = copy.event;
+    nextEvent = copy.nextEvent;
+    for (int i = 0; i < kCauses; i++) died[i] = copy.died[i];
     creatures = std::move(copy.creatures);
     records = std::move(copy.records);
     species = std::move(copy.species);

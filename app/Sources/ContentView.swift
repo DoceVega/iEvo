@@ -25,7 +25,9 @@ struct ContentView: View {
 
             VStack(spacing: 8) {
                 statusBar
+                eventBanner
                 Spacer()
+                MiniMap(box: box)
                 if engine.selected != 0 { creatureCard }
                 controls
             }
@@ -44,6 +46,17 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder private var eventBanner: some View {
+        let e = Int(engine.climate.event)
+        if e > 0 && e < eventNames.count {
+            Label(eventNames[e], systemImage: eventIcons[e])
+                .font(.subheadline.bold())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+    }
+
     private var drag: some Gesture {
         DragGesture(minimumDistance: 6)
             .onChanged { value in
@@ -52,6 +65,7 @@ struct ContentView: View {
                 let dy = Float(value.translation.height - lastDrag.height)
                 box.camera.x -= dx / box.camera.pointsPerMetre
                 box.camera.y += dy / box.camera.pointsPerMetre
+                engine.cameraX = box.camera.x
                 lastDrag = value.translation
             }
             .onEnded { _ in lastDrag = .zero }
@@ -61,7 +75,7 @@ struct ContentView: View {
         MagnifyGesture()
             .onChanged { value in
                 if zoomStart == nil { zoomStart = box.camera.pointsPerMetre }
-                box.camera.pointsPerMetre = min(250, max(4, (zoomStart ?? 40) * Float(value.magnification)))
+                box.camera.pointsPerMetre = min(320, max(5, (zoomStart ?? 40) * Float(value.magnification)))
             }
             .onEnded { _ in zoomStart = nil }
     }
@@ -92,6 +106,7 @@ struct ContentView: View {
             stat("species", "\(s.species)")
             stat("gen", "\(s.maxGeneration)")
             stat("speed", String(format: "%.1f×", engine.achievedSpeed))
+            Image(systemName: engine.climate.daylight > 0.45 ? "sun.max.fill" : "moon.stars.fill")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
@@ -168,6 +183,58 @@ struct ContentView: View {
         engine.follow = true
         box.camera.x = pick.x
         box.camera.y = pick.y
-        box.camera.pointsPerMetre = max(box.camera.pointsPerMetre, 70)
+        box.camera.pointsPerMetre = max(box.camera.pointsPerMetre, 110)
+        engine.cameraX = pick.x
+    }
+}
+
+let eventNames = ["", "Cold snap", "Heatwave", "Drought", "Flood", "Wildfire"]
+let eventIcons = ["", "snowflake", "thermometer.sun.fill", "sun.dust.fill", "water.waves", "flame.fill"]
+
+/// The whole world at a glance: regions, who lives where, and the part on screen.
+struct MiniMap: View {
+    @Environment(SimEngine.self) private var engine
+    let box: CameraBox
+
+    var body: some View {
+        GeometryReader { proxy in
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                Canvas { context, size in
+                    let shot = engine.snapshot()
+                    let width = CGFloat(shot.worldWidth)
+                    for r in shot.regions {
+                        let c = biomeGround[min(Int(r.biome), 6)]
+                        let rect = CGRect(x: CGFloat(r.from) / width * size.width, y: 0,
+                                          width: CGFloat(r.to - r.from) / width * size.width, height: size.height)
+                        context.fill(Path(rect), with: .color(Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)).opacity(0.75)))
+                        context.draw(Text(biomeNames[min(Int(r.biome), 6)]).font(.system(size: 8, weight: .semibold))
+                                        .foregroundColor(.black.opacity(0.7)),
+                                     at: CGPoint(x: rect.midX, y: 6))
+                    }
+                    for look in shot.looks {
+                        let p = CGPoint(x: CGFloat(look.x) / width * size.width,
+                                        y: size.height - 4 - min(10, max(0, CGFloat(look.y + 2))) * (size.height - 16) / 10)
+                        let color = Color(hue: (Double(look.species) * 0.618034).truncatingRemainder(dividingBy: 1),
+                                          saturation: 0.9, brightness: look.diet > 0.45 ? 0.55 : 1)
+                        context.fill(Path(ellipseIn: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3)), with: .color(color))
+                    }
+                    let half = CGFloat(UIScreen.main.bounds.width) / CGFloat(box.camera.pointsPerMetre) / 2
+                    for shift in [-width, 0, width] {
+                        let x = (CGFloat(box.camera.x) - half + shift) / width * size.width
+                        context.stroke(Path(CGRect(x: x, y: 1, width: 2 * half / width * size.width, height: size.height - 2)),
+                                       with: .color(.white), lineWidth: 1.5)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                engine.follow = false
+                box.camera.x = Float(min(max(value.location.x / proxy.size.width, 0), 0.999)) * ievo_world_width()
+                box.camera.y = 2
+                engine.cameraX = box.camera.x
+            })
+        }
+        .frame(height: 40)
     }
 }

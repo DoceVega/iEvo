@@ -12,12 +12,26 @@ struct LabView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Change this world, near where you are looking") {
+                    ForEach(1..<6, id: \.self) { i in
+                        Button {
+                            engine.startEvent(UInt32(i))
+                            dismiss()
+                        } label: {
+                            Label(eventNames[i], systemImage: eventIcons[i])
+                        }
+                    }
+                }
                 Section("New world") {
                     TextField("Seed", text: $seed).keyboardType(.numberPad)
                     slider("Food", $config.foodDensity, 0.5...3)
                     slider("Mutation rate", $config.mutationRate, 0...3)
                     slider("Wind and rising air", $config.wind, 0...3)
-                    Stepper("Population limit \(config.maxPopulation)", value: $config.maxPopulation, in: 60...400, step: 20)
+                    slider("Predator bite strength", $config.predation, 0...2)
+                    slider("Seasons and day–night heat", $config.climate, 0...2)
+                    slider("Disaster frequency", $config.disasters, 0...3)
+                    Stepper("Population limit \(config.maxPopulation)", value: $config.maxPopulation, in: 100...600, step: 50)
+                    toggle("Disease", $config.disease)
                     toggle("Lifetime learning", $config.lifetimeLearning)
                     toggle("Sexual reproduction", $config.sexual)
                     toggle("Protect new body plans", $config.juvenileGrace)

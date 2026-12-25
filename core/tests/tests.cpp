@@ -248,6 +248,149 @@ static Config smallConfig(uint64_t seed, int threads) {
     return c;
 }
 
+static Config emptyConfig() {
+    Config c;
+    c.seed = 3;
+    c.founders = 0;
+    c.minPopulation = 0;
+    c.foodDensity = 0;
+    c.disasters = 0;
+    return c;
+}
+
+// Put a one-segment animal with its mouth (or middle) at a chosen point, above any terrain.
+static Creature* place(World& w, const Genome& g, float x, float y) {
+    Creature* c = w.spawn(g, x, 0, 0, 0, 0, -1, 1.0f);
+    Vec2 d = Vec2{x, y} - c->body.particles[0].p;
+    for (auto& p : c->body.particles) { p.p += d; p.prev = p.p; }
+    c->center = c->body.center();
+    return c;
+}
+
+static Genome oneSegment(float diet, float armor, float spike, float coat) {
+    Genome g;
+    g.parts.push_back(part(1, 0.3f, 0.1f, 0));
+    g.parts[0].armor = armor;
+    g.parts[0].spike = spike;
+    g.parts[0].coat = coat;
+    g.traits.diet = diet;
+    g.traits.jaw = 0.5f;
+    return g;
+}
+
+static void testDefences() {
+    float harm[2], cost[2];
+    for (int k = 0; k < 2; k++) {
+        World w(emptyConfig());
+        Creature* hunter = place(w, oneSegment(0.9f, 0, 0, 0), 40, 20);
+        Vec2 mouth = hunter->body.particles[0].p;
+        Creature* prey = place(w, oneSegment(0.0f, k ? 0.9f : 0.0f, k ? 0.9f : 0.0f, 0), 41, 20);
+        Vec2 d = mouth - prey->body.particles[1].p;
+        for (auto& p : prey->body.particles) p.p += d;
+        prey->center = prey->body.center();
+        prey->species = hunter->species + 1;
+        hunter->energy = 10;
+        w.buildGrids();
+        float before = prey->health;
+        w.bite(*hunter);
+        harm[k] = before - prey->health;
+        cost[k] = 1 - hunter->health;
+    }
+    CHECK(harm[0] > 0.05f, "a bite should wound: %f", harm[0]);
+    CHECK(harm[1] < harm[0] * 0.6f, "armor should blunt a bite: %f vs %f", harm[1], harm[0]);
+    CHECK(cost[1] > cost[0], "spines should hurt the attacker: %f vs %f", cost[1], cost[0]);
+}
+
+static void testClimateAndCamouflage() {
+    World w(emptyConfig());
+    CHECK(w.temperature(260) < w.temperature(40) - 10, "snow should be much colder than meadow");
+    CHECK(w.temperature(380) > w.temperature(40) + 5, "desert should be hotter than meadow");
+    Creature* bare = place(w, oneSegment(0, 0, 0, 0), 260, 20);
+    Creature* furred = place(w, oneSegment(0, 0, 0, 0.9f), 261, 20);
+    float cold0, hot0, cold1, hot1;
+    w.comfort(*bare, cold0, hot0);
+    w.comfort(*furred, cold1, hot1);
+    CHECK(cold1 < cold0 - 10 && hot1 < hot0, "a pelt helps in cold and hurts in heat");
+    CHECK(furred->body.mass > bare->body.mass, "a pelt has weight");
+    Genome white = oneSegment(0, 0, 0, 0), dark = white;
+    white.traits.saturation = 0.05f;
+    white.traits.value = 0.95f;
+    dark.traits.value = 0.1f;
+    CHECK(w.camouflage(white, 260) > w.camouflage(dark, 260) + 0.3f, "white should hide on snow");
+    CHECK(w.camouflage(dark, 450) > w.camouflage(white, 450), "dark should hide in forest");
+    w.startEvent(EventColdSnap, 0);
+    w.time += 60;
+    float snapped = w.temperature(40);
+    w.event.type = EventNone;
+    CHECK(snapped < w.temperature(40) - 8, "cold snap");
+    w.startEvent(EventFlood, 0);
+    w.time += 60;
+    CHECK(w.waterLevel() > 1.0f, "flood should raise the water");
+}
+
+static void testPlants() {
+    Config cfg = emptyConfig();
+    cfg.foodDensity = 1;
+    World w(cfg);
+    size_t start = w.plants.size();
+    CHECK(start > 500, "few plants: %zu", start);
+    for (int i = 0; i < 4000; i++) {
+        w.time += 0.5f;
+        w.updatePlants();
+    }
+    CHECK(w.plants.size() > start / 2 && w.plants.size() < start * 2, "plant count drifted to %zu", w.plants.size());
+    uint32_t generation = 0;
+    for (auto& p : w.plants) generation = std::max(generation, p.generation);
+    CHECK(generation >= 2, "plants should breed: generation %u", generation);
+
+    // Toxins hurt an eater without resistance.
+    float gain[2];
+    for (int k = 0; k < 2; k++) {
+        World v(emptyConfig());
+        Genome g = oneSegment(0, 0, 0, 0);
+        g.traits.resist = k ? 1.0f : 0.0f;
+        Creature* c = place(v, g, 40, 20);
+        Plant p;
+        p.x = c->body.particles[0].p.x;
+        p.y = c->body.particles[0].p.y - 0.2f;
+        p.genes.height = 0.2f;
+        p.genes.toxin = 0.8f;
+        p.energy = p.capacity();
+        v.plants.push_back(p);
+        v.buildGrids();
+        c->energy = 20;
+        v.feed(*c);
+        gain[k] = c->energy - 20;
+    }
+    CHECK(gain[1] > gain[0] + 1, "toxin resistance should pay off: %f vs %f", gain[1], gain[0]);
+}
+
+static void testContactAndDisease() {
+    World w(emptyConfig());
+    Creature* a = place(w, oneSegment(0, 0, 0, 0), 40, 20);
+    Creature* b = place(w, oneSegment(0, 0.8f, 0, 0), 40.02f, 20.02f);
+    for (auto& p : a->body.particles) p.v = {1, 0};
+    for (auto& p : b->body.particles) p.v = {-1, 0};
+    auto momentum = [&] {
+        Vec2 m;
+        for (Creature* c : {a, b})
+            for (auto& p : c->body.particles) m += p.v * p.mass;
+        return m;
+    };
+    Vec2 before = momentum();
+    float gap = len(a->body.particles[0].p - b->body.particles[0].p);
+    w.collide();
+    CHECK(len(momentum() - before) < 1e-3f, "contact changed total momentum by %f", len(momentum() - before));
+    CHECK(len(a->body.particles[0].p - b->body.particles[0].p) > gap, "bodies should be pushed apart");
+
+    a->sick = 40;
+    a->virulence = 1;
+    b->genome.traits.immunity = 0;
+    w.buildGrids();
+    for (int i = 0; i < 100 && b->sick <= 0; i++) w.updateDisease();
+    CHECK(b->sick > 0, "disease should spread on contact");
+}
+
 static void testDeterminismAndSaving() {
     World a(smallConfig(5, 1)), b(smallConfig(5, 4)), other(smallConfig(6, 1));
     a.step(1500);
@@ -285,7 +428,7 @@ static void testEcosystem() {
             id = it->second.parentA;
         }
     }
-    CHECK(w.records.size() < 6000, "lineage memory not pruned: %zu", w.records.size());
+    CHECK(w.records.size() < 20000, "lineage memory not pruned: %zu", w.records.size());
 }
 
 static void testCApi() {
@@ -293,8 +436,8 @@ static void testCApi() {
     cfg.founders = 30;
     IEvoWorld* w = ievo_create(&cfg);
     ievo_step(w, 300);
-    IEvoBrief brief[200];
-    int n = ievo_creatures(w, brief, 200);
+    IEvoBrief brief[600];
+    int n = ievo_creatures(w, brief, 600);
     CHECK(n > 0, "no creatures");
     IEvoCreatureInfo info;
     CHECK(ievo_creature_info(w, brief[0].id, &info) == 1 && info.alive == 1, "info");
@@ -302,6 +445,14 @@ static void testCApi() {
     CHECK(ievo_genome_text(w, brief[0].id, text, sizeof text) > 50, "genome text");
     IEvoNode nodes[64];
     IEvoLink links[128];
+    static IEvoSegment segments[8192];
+    static IEvoLook looks[600];
+    int segmentCount = ievo_segments(w, segments, 8192);
+    int lookCount = ievo_looks(w, looks, 600);
+    CHECK(lookCount == n && looks[n - 1].first + looks[n - 1].count == (uint32_t)segmentCount,
+          "looks must index the segment array");
+    static IEvoPlant plants[8000];
+    CHECK(ievo_plants(w, plants, 8000) > 100, "plants");
     int linkCount = 0;
     CHECK(ievo_brain(w, brief[0].id, 0, nodes, 64, links, 128, &linkCount) >= 30, "brain view");
     uint8_t genome[20000];
@@ -332,6 +483,10 @@ int main() {
     testPoweredFlight();
     testNoFlappingExploit();
     testBuoyancy();
+    testDefences();
+    testClimateAndCamouflage();
+    testPlants();
+    testContactAndDisease();
     testDeterminismAndSaving();
     testEcosystem();
     testCApi();

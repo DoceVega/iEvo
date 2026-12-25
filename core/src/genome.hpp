@@ -10,9 +10,9 @@ namespace ievo {
 constexpr int kMaxSegments = 14;
 constexpr int kMaxPartGenes = 10;
 constexpr int kMaxLinkGenes = 18;
-constexpr int kInputs = 26;
+constexpr int kInputs = 34;
 constexpr int kOutputs = 6;       // motor, message up, message down, turn, learning signal, wing stroke
-constexpr int kOutputBase = 100;  // node ids: inputs 0..25, outputs 100..105, hidden >= 1000
+constexpr int kOutputBase = 100;  // node ids: inputs 0..33, outputs 100..105, hidden >= 1000
 constexpr int kMaxHidden = 24;
 constexpr int kMaxConns = 120;
 
@@ -21,6 +21,7 @@ struct PartGene {
     float length = 0.3f, thickness = 0.06f, span = 0.0f, density = 0.9f;
     float grip = 0.7f, eye = 2.0f, strength = 1.0f, jointRange = 0.7f;
     float tagA = 0, tagB = 0, hue = 0.3f;
+    float armor = 0, spike = 0, coat = 0;  // hard plates, spines, insulating pelt (0..1)
     uint8_t maxRepeat = 1;
 };
 
@@ -48,7 +49,25 @@ struct Traits {
     float threshold = 0.65f;    // energy fraction needed to reproduce
     float frequency = 1.5f;     // intrinsic rhythm, Hz
     float mutability = 1.0f;    // evolvable mutation rate multiplier
+    float jaw = 0.3f;           // bite strength: tough plants, armour
+    float gut = 0.2f;           // fermentation of fibrous food
+    float resist = 0.1f;        // tolerance of plant toxins
+    float immunity = 0.2f;      // resistance to disease
+    float fat = 0.2f;           // energy storage and some insulation
+    float night = 0.2f;         // low-light vision
+    float smell = 0.2f;         // short range sense that works in the dark
+    float display = 0.1f;       // ornamental crest: attracts choosy mates, and predators
+    float choosy = 0.2f;        // preference for ornamented mates
+    float hue = 0.3f, saturation = 0.5f, value = 0.6f;  // pigment, also camouflage
+    float pattern = 0.3f;       // stripes and spots
 };
+
+struct TraitRange {
+    float Traits::*field;
+    float lo, hi, step;
+};
+constexpr int kTraitCount = 18;
+extern const TraitRange kTraitRanges[kTraitCount];
 
 struct Genome {
     std::vector<PartGene> parts;  // parts[0] is the root
@@ -60,9 +79,9 @@ struct Genome {
 
 enum Mutation : uint32_t {
     MutShape = 1, MutNewPart = 2, MutNewLink = 4, MutLostLink = 8,
-    MutBrainStructure = 16, MutWeights = 32, MutTraits = 64, MutSexual = 128,
+    MutBrainStructure = 16, MutWeights = 32, MutTraits = 64, MutSexual = 128, MutOrgans = 256,
 };
-constexpr int kMutationKinds = 8;
+constexpr int kMutationKinds = 9;
 
 Genome randomGenome(Rng& rng);
 uint32_t mutate(Genome& g, Rng& rng, float rate);

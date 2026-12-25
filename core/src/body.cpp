@@ -27,13 +27,26 @@ void computeMasses(Body& b) {
     for (auto& p : b.particles) p.mass = 0;
     b.mass = 0;
     b.membraneArea = 0;
+    b.surface = b.coat = b.armor = b.spike = 0;
     for (auto& s : b.segments) {
         float volume = 0.785398f * s.thickness * s.thickness * s.length;
-        s.mass = volume * s.density * 1000.0f + s.span * s.length * 0.35f;  // membrane 0.35 kg/m^2
+        float skin = kPi * s.thickness * s.length;
+        // Membrane 0.35 kg/m^2; plates, spines and pelt are weight that has to be carried.
+        s.mass = volume * s.density * 1000.0f + s.span * s.length * 0.35f +
+                 skin * (5.0f * s.armor + 2.0f * s.spike + 0.8f * s.coat);
+        b.surface += skin;
+        b.coat += skin * s.coat;
+        b.armor += skin * s.armor;
+        b.spike += skin * s.spike;
         b.mass += s.mass;
         b.membraneArea += s.span * s.length;
         b.particles[(size_t)s.a].mass += s.mass * 0.5f;
         b.particles[(size_t)s.b].mass += s.mass * 0.5f;
+    }
+    if (b.surface > 0) {
+        b.coat /= b.surface;
+        b.armor /= b.surface;
+        b.spike /= b.surface;
     }
     for (auto& p : b.particles) {
         if (p.mass < 0.01f) p.mass = 0.01f;
@@ -75,6 +88,9 @@ Body develop(const Genome& g, Vec2 origin, float scale) {
         s.thickness = clampf(pg.thickness * it.scale, 0.02f, 0.18f) * scale;
         s.span = pg.span * it.scale * scale;
         s.density = pg.density;
+        s.armor = pg.armor;
+        s.spike = pg.spike;
+        s.coat = pg.coat;
         s.phase = it.phase;
         s.flapTorque = 2.0f * torqueFor(s, pg.strength);
         s.depth = it.depth;
@@ -127,7 +143,8 @@ Body develop(const Genome& g, Vec2 origin, float scale) {
     float adult = 0;
     for (auto& s : b.segments) {
         float l = s.adultLength, t = s.thickness / scale;
-        adult += 0.785398f * t * t * l * s.density * 1000.0f + s.span / scale * l * 0.35f;
+        adult += 0.785398f * t * t * l * s.density * 1000.0f + s.span / scale * l * 0.35f +
+                 kPi * t * l * (5.0f * s.armor + 2.0f * s.spike + 0.8f * s.coat);
     }
     b.adultMass = adult;
     for (auto& j : b.joints) {

@@ -8,6 +8,12 @@ float jitter(float v, float sigma, float lo, float hi, Rng& r) {
     return clampf(v + r.gauss() * sigma, lo, hi);
 }
 
+float rareOrgan(Rng& r) {
+    bool has = r.chance(0.12f);
+    float v = r.range(0.1f, 0.5f);
+    return has ? v : 0.0f;
+}
+
 PartGene randomPart(Rng& r) {
     PartGene p;
     p.id = (uint32_t)r.next() | 1u;
@@ -23,6 +29,9 @@ PartGene randomPart(Rng& r) {
     p.tagB = r.range(-1, 1);
     p.hue = r.uni();
     p.maxRepeat = (uint8_t)(1 + r.below(2));
+    p.armor = rareOrgan(r);
+    p.spike = rareOrgan(r);
+    p.coat = r.range(0.0f, 0.35f);
     return p;
 }
 
@@ -81,12 +90,27 @@ void prune(Genome& g) {
 
 }  // namespace
 
+const TraitRange kTraitRanges[kTraitCount] = {
+    {&Traits::diet, 0, 1, 0.12f},        {&Traits::invest, 0.15f, 0.7f, 0.06f},
+    {&Traits::threshold, 0.35f, 0.92f, 0.06f}, {&Traits::frequency, 0.2f, 6.0f, 0.3f},
+    {&Traits::mutability, 0.3f, 2.5f, 0.1f},  {&Traits::jaw, 0, 1, 0.12f},
+    {&Traits::gut, 0, 1, 0.12f},         {&Traits::resist, 0, 1, 0.12f},
+    {&Traits::immunity, 0, 1, 0.12f},    {&Traits::fat, 0, 1, 0.12f},
+    {&Traits::night, 0, 1, 0.12f},       {&Traits::smell, 0, 1, 0.12f},
+    {&Traits::display, 0, 1, 0.12f},     {&Traits::choosy, 0, 1, 0.12f},
+    {&Traits::hue, 0, 1, 0.05f},         {&Traits::saturation, 0, 1, 0.1f},
+    {&Traits::value, 0.08f, 1, 0.1f},    {&Traits::pattern, 0, 1, 0.12f},
+};
+
 void sanitize(Genome& g) {
     for (auto& p : g.parts) {
         p.length = clampf(p.length, 0.06f, 0.8f);
         p.thickness = clampf(p.thickness, 0.02f, 0.16f);
         p.span = clampf(p.span, 0.0f, 1.4f);
         p.density = clampf(p.density, 0.35f, 1.15f);
+        p.armor = clampf(p.armor, 0.0f, 1.0f);
+        p.spike = clampf(p.spike, 0.0f, 1.0f);
+        p.coat = clampf(p.coat, 0.0f, 1.0f);
     }
     prune(g);
 }
@@ -96,8 +120,11 @@ bool validGenome(const Genome& g) {
     if ((int)g.conns.size() > kMaxConns + 4 || (int)g.nodes.size() > kOutputs + kMaxHidden + 1) return false;
     for (auto& p : g.parts)
         if (!(p.length > 0 && p.length <= 1 && p.thickness > 0 && p.thickness <= 0.2f && p.span >= 0 &&
-              p.span <= 1.5f && p.density > 0.3f && p.density < 1.2f))
+              p.span <= 1.5f && p.density > 0.3f && p.density < 1.2f && p.armor >= 0 && p.armor <= 1 &&
+              p.spike >= 0 && p.spike <= 1 && p.coat >= 0 && p.coat <= 1))
             return false;
+    for (auto& t : kTraitRanges)
+        if (!(g.traits.*t.field >= t.lo && g.traits.*t.field <= t.hi)) return false;
     return true;
 }
 
@@ -131,6 +158,11 @@ Genome randomGenome(Rng& r) {
     g.traits.threshold = r.range(0.55f, 0.8f);
     g.traits.frequency = r.range(0.6f, 3.0f);
     g.traits.mutability = r.range(0.7f, 1.3f);
+    for (int i = 5; i < 14; i++) g.traits.*kTraitRanges[i].field = r.range(0.0f, 0.4f);
+    g.traits.hue = r.uni();
+    g.traits.saturation = r.range(0.2f, 0.9f);
+    g.traits.value = r.range(0.25f, 0.95f);
+    g.traits.pattern = r.uni();
     sanitize(g);
     return g;
 }
@@ -161,6 +193,15 @@ uint32_t mutate(Genome& g, Rng& r, float rate) {
                     p.hue += r.gauss() * 0.04f; p.hue -= std::floor(p.hue); break;
             default: p.maxRepeat = (uint8_t)clampf((float)p.maxRepeat + (r.chance(0.5f) ? 1.f : -1.f), 1, 5); break;
         }
+    }
+    for (auto& p : g.parts) {
+        if (!r.chance(0.1f * m)) continue;
+        did |= MutOrgans;
+        int which = r.below(3);
+        float& v = which == 0 ? p.armor : which == 1 ? p.spike : p.coat;
+        if (v <= 0.001f) v = r.range(0.08f, 0.3f);
+        else v = clampf(v + r.gauss() * 0.15f, 0.0f, 1.0f);
+        if (v < 0.04f) v = 0;
     }
     for (auto& l : g.links) {
         if (!r.chance(0.15f * m)) continue;
@@ -227,16 +268,15 @@ uint32_t mutate(Genome& g, Rng& r, float rate) {
         g.conns[(size_t)r.below((int)g.conns.size())].enabled ^= 1;
         did |= MutBrainStructure;
     }
-    Traits& t = g.traits;
-    if (r.chance(0.25f * m)) {
+    for (int k = 0; k < 3; k++) {
+        if (!r.chance(0.25f * m)) continue;
         did |= MutTraits;
-        switch (r.below(5)) {
-            case 0: t.diet = jitter(t.diet, 0.12f, 0, 1, r); break;
-            case 1: t.invest = jitter(t.invest, 0.06f, 0.15f, 0.7f, r); break;
-            case 2: t.threshold = jitter(t.threshold, 0.06f, 0.35f, 0.92f, r); break;
-            case 3: t.frequency = jitter(t.frequency, 0.3f, 0.2f, 6.0f, r); break;
-            default: t.mutability = jitter(t.mutability, 0.1f, 0.3f, 2.5f, r); break;
-        }
+        int i = r.below(kTraitCount);
+        const TraitRange& range = kTraitRanges[i];
+        float& v = g.traits.*range.field;
+        float moved = v + r.gauss() * range.step;
+        if (i == 14) moved -= std::floor(moved);  // hue is circular
+        v = clampf(moved, range.lo, range.hi);
     }
     sanitize(g);
     return did;
@@ -269,7 +309,8 @@ float geneticDistance(const Genome& a, const Genome& b) {
             if (p.id == q.id) {
                 matchedParts++;
                 shape += std::fabs(p.length - q.length) * 2 + std::fabs(p.thickness - q.thickness) * 6 +
-                         std::fabs(p.span - q.span) * 2 + std::fabs(p.density - q.density);
+                         std::fabs(p.span - q.span) * 2 + std::fabs(p.density - q.density) +
+                         std::fabs(p.armor - q.armor) + std::fabs(p.spike - q.spike) + std::fabs(p.coat - q.coat);
                 break;
             }
     int nParts = (int)std::max(a.parts.size(), b.parts.size());
@@ -296,6 +337,7 @@ float geneticDistance(const Genome& a, const Genome& b) {
     d += 1.5f * (float)(nConns - matched) / (float)(nConns > 0 ? nConns : 1);
     d += 0.25f * w / (float)(matched > 0 ? matched : 1);
     d += std::fabs(a.traits.diet - b.traits.diet) * 1.5f;
+    for (int k = 5; k < 14; k++) d += std::fabs(a.traits.*kTraitRanges[k].field - b.traits.*kTraitRanges[k].field) * 0.12f;
     return d;
 }
 

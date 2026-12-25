@@ -1,37 +1,39 @@
 import SwiftUI
 
-/// Rest pose of a developed genome.
+/// Small sketch of a developed genome, for lineage strips.
 struct BodyCanvas: View {
-    let segments: [IEvoSegment]
+    let body_: (segments: [IEvoSegment], look: IEvoLook)
 
     var body: some View {
         Canvas { context, size in
+            let segments = body_.segments, look = body_.look
             guard !segments.isEmpty else { return }
             let xs = segments.flatMap { [$0.ax, $0.bx] }, ys = segments.flatMap { [$0.ay, $0.by] }
             let minX = xs.min()!, maxX = xs.max()!, minY = ys.min()!, maxY = ys.max()!
-            let scale = 0.8 * min(Float(size.width) / max(maxX - minX, 0.2), Float(size.height) / max(maxY - minY, 0.2))
+            let scale = 0.7 * min(Float(size.width) / max(maxX - minX, 0.2), Float(size.height) / max(maxY - minY, 0.2))
             func point(_ x: Float, _ y: Float) -> CGPoint {
                 CGPoint(x: size.width / 2 + CGFloat((x - (minX + maxX) / 2) * scale),
                         y: size.height / 2 - CGFloat((y - (minY + maxY) / 2) * scale))
             }
+            let color = Color(hue: Double(look.hue), saturation: Double(look.saturation), brightness: Double(look.value))
             for s in segments {
-                let color = Color(hue: Double(s.hue), saturation: 0.55, brightness: 0.95)
                 if s.span > 0.03 {
                     var wing = Path()
                     wing.move(to: point(s.ax, s.ay))
                     wing.addLine(to: point(s.bx, s.by))
                     wing.addLine(to: point(s.bx, s.by + s.span * 0.3))
                     wing.addLine(to: point(s.ax, s.ay + s.span * 0.4))
-                    context.fill(wing, with: .color(color.opacity(0.35)))
+                    context.fill(wing, with: .color(color.opacity(0.4)))
                 }
                 var path = Path()
                 path.move(to: point(s.ax, s.ay))
                 path.addLine(to: point(s.bx, s.by))
                 context.stroke(path, with: .color(color),
-                               style: StrokeStyle(lineWidth: max(2, CGFloat(s.radius * 2 * scale)), lineCap: .round))
-                if s.head == 1 {
+                               style: StrokeStyle(lineWidth: max(2, CGFloat((s.ra + s.rb) * scale)), lineCap: .round))
+                if s.flags & 1 != 0 {
                     let p = point(s.ax, s.ay)
-                    context.fill(Path(ellipseIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)), with: .color(.black))
+                    context.fill(Path(ellipseIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)), with: .color(.white))
+                    context.fill(Path(ellipseIn: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4)), with: .color(.black))
                 }
             }
         }
@@ -42,6 +44,7 @@ private let inputNames = [
     "bias", "rhythm sin", "rhythm cos", "joint angle", "joint speed", "contact", "tilt y", "tilt x",
     "airflow", "submerged", "food →", "food ↑", "prey →", "prey ↑", "threat →", "energy", "height",
     "rise", "depth", "tag A", "tag B", "fore/aft", "from parent", "from limbs", "slope", "wing angle",
+    "daylight", "too hot/cold", "health", "kin →", "threat ↑", "smells toxin", "smells tough", "sick",
 ]
 private let outputNames = ["muscle", "to parent", "to limbs", "turn", "learn", "wing beat"]
 
@@ -89,7 +92,7 @@ struct BrainCanvas: View {
 }
 
 func mutationNames(_ mask: UInt32) -> String {
-    let names = ["shape", "new part", "new limb", "lost limb", "new wiring", "weights", "traits", "sexual"]
+    let names = ["shape", "new part", "new limb", "lost limb", "new wiring", "weights", "traits", "sexual", "organs"]
     let list = names.enumerated().filter { mask & (1 << $0.offset) != 0 }.map(\.element)
     return list.isEmpty ? "clone or founder" : list.joined(separator: ", ")
 }
@@ -116,20 +119,44 @@ struct InspectorView: View {
         if let info = engine.info(current) {
             List {
                 Section("Body") {
-                    BodyCanvas(segments: engine.body(current)).frame(height: 170)
+                    WorldMetalView(engine: engine, portrait: current)
+                        .id(current)
+                        .frame(height: 220)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
                     row("Segments", "\(info.segments)")
                     row("Mass", String(format: "%.2f kg", info.mass))
                     row("Membrane", String(format: "%.3f m²", info.membrane))
                     row("Eye range", String(format: "%.1f m", info.eyeRange))
                     row("Diet", String(format: "%.0f%% meat digestion", info.diet * 100))
                 }
+                Section("Organs and senses, each with a running cost") {
+                    gauge("Armor", info.armor)
+                    gauge("Spines", info.spike)
+                    gauge("Pelt", info.coat)
+                    gauge("Jaw", info.jaw)
+                    gauge("Fermenting gut", info.gut)
+                    gauge("Toxin resistance", info.resist)
+                    gauge("Immunity", info.immunity)
+                    gauge("Fat stores", info.fat)
+                    gauge("Night vision", info.night)
+                    gauge("Smell", info.smell)
+                    gauge("Crest", info.display)
+                    gauge("Choosiness", info.choosy)
+                }
                 Section("Life") {
                     row("Status", info.alive == 1 ? "alive, \(Int(info.age)) s old" : "dead")
                     row("Generation", "\(info.generation)")
                     row("Offspring", "\(info.offspring)")
                     row("Born with", mutationNames(info.mutations))
+                    if info.alive != 1, info.cause < 8 { row("Died of", causeNames[Int(info.cause)].lowercased()) }
                 }
                 if info.alive == 1 {
+                    Section("Right now") {
+                        row("Health", String(format: "%.0f%%%@", info.health * 100, info.sick != 0 ? " · sick" : ""))
+                        row("Air temperature", String(format: "%.0f °C", info.temperature))
+                        row("Comfortable between", String(format: "%.0f and %.0f °C", info.coldBelow, info.hotAbove))
+                        row("Camouflage here", String(format: "%.0f%%", info.camouflage * 100))
+                    }
                     Section("Measured behaviour") {
                         row("Looks like", info.behaviourText)
                         row("Mean speed", String(format: "%.2f m/s", info.speed))
@@ -174,7 +201,7 @@ struct InspectorView: View {
                     ForEach(picks.reversed(), id: \.self) { ancestor in
                         Button { shown = ancestor; segment = 0; saved = false } label: {
                             VStack {
-                                BodyCanvas(segments: engine.body(ancestor)).frame(width: 90, height: 70)
+                                BodyCanvas(body_: engine.body(ancestor)).frame(width: 90, height: 70)
                                 Text("gen \(engine.info(ancestor)?.generation ?? 0)").font(.caption2)
                             }
                             .padding(4)
@@ -186,6 +213,15 @@ struct InspectorView: View {
                 }
             }
             .frame(height: 100)
+        }
+    }
+
+    private func gauge(_ name: String, _ value: Float) -> some View {
+        HStack {
+            Text(name)
+            Spacer()
+            ProgressView(value: Double(min(max(value, 0), 1))).frame(width: 110)
+            Text(String(format: "%.0f", value * 100)).font(.caption.monospacedDigit()).frame(width: 30, alignment: .trailing)
         }
     }
 

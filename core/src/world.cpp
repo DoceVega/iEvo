@@ -1,3 +1,4 @@
+// World lifecycle: creation, birth, death, species and the main loop.
 #include "world.hpp"
 #include <algorithm>
 #include <cstring>
@@ -5,30 +6,7 @@
 namespace ievo {
 namespace {
 
-constexpr float kBin = 6.0f;
-constexpr int kBins = (int)(kWorldWidth / kBin);
-constexpr float kCompatibility = 2.2f;  // genetic distance that separates species and mates
-
-int binOf(float x) {
-    int b = (int)std::floor(x / kBin) % kBins;
-    return b < 0 ? b + kBins : b;
-}
-
-float regrowEnergy(uint8_t type) {
-    switch (type) {
-        case FoodPlant: return 24;
-        case FoodFruit: return 45;
-        case FoodAlgae: return 18;
-        case FoodSpore: return 28;
-        default: return 0;
-    }
-}
-
-// Most ground plants are low; a few stand on taller stalks.
-float plantHeight(Rng& r) {
-    float u = r.uni();
-    return 0.05f + 0.65f * u * u;
-}
+constexpr float kCompatibility = 2.4f;  // genetic distance that separates species and mates
 
 int seedKey(const Creature& c) {
     int n = (int)c.body.segments.size();
@@ -36,51 +14,23 @@ int seedKey(const Creature& c) {
     int wing = c.body.membraneArea < 0.005f ? 0 : c.body.membraneArea < 0.08f ? 1 : 2;
     float t = c.behaviour.observed > 1 ? c.behaviour.observed : 1;
     int habitat = c.behaviour.water / t > 0.5f ? 1 : c.behaviour.air / t > 0.3f ? 2 : 0;
-    return size + 4 * wing + 12 * habitat;
+    // One niche per region as well, so the bank does not forget cold or desert lineages.
+    return size + 4 * wing + 12 * habitat + 36 * (int)regionAt(c.center.x).biome;
 }
 
 }  // namespace
 
-float wrapX(float x) { return x - kWorldWidth * std::floor(x / kWorldWidth); }
-float wrapDx(float d) { return d - kWorldWidth * std::floor(d / kWorldWidth + 0.5f); }
 
 World::World(const Config& c) : config(c) {
     rng.s = c.seed * 0x9E3779B97F4A7C15ull + 12345;
     pool_.reset(new Pool(c.threads));
     buildTerrain();
-    buildFood();
+    buildPlants();
     for (int i = 0; i < config.founders; i++) {
         Genome g = randomGenome(rng);
-        spawn(g, rng.range(0, kWorldWidth), 0, 0, 0, 0, -1, 1.0f);
+        float x = rng.range(0, kWorldWidth);
+        spawn(g, x, 0, 0, 0, 0, -1, 1.0f);
         randomFounders++;
-    }
-}
-
-// Five regions so that lineages can specialise and be geographically isolated:
-// plains, hills, lake, stepped cliffs (with rising air), scrub.
-void World::buildTerrain() {
-    const int cells = (int)(kWorldWidth / 0.25f);
-    terrain.assign((size_t)cells, 0.3f);
-    float p1 = rng.range(0, kTau), p2 = rng.range(0, kTau), p3 = rng.range(0, kTau);
-    for (int i = 0; i < cells; i++) {
-        float x = (float)i * 0.25f;
-        float h = 0.3f + 0.04f * dsin(x * 1.7f + p1);
-        if (x > 48 && x < 96) {
-            float e = clampf(std::min(x - 48, 96 - x) / 6, 0, 1);
-            h += e * (1.0f + 0.7f * dsin(x * 0.55f + p2) + 0.25f * dsin(x * 1.9f + p3));
-        } else if (x >= 96 && x < 144) {
-            float e = clampf(std::min(x - 96, 144 - x) / 10, 0, 1);
-            h = 0.3f - e * (3.0f + 0.4f * dsin(x * 0.4f + p2));
-        } else if (x >= 144 && x < 192) {
-            float u = (x - 144) / 48.0f;
-            int step = (int)(u * 8);
-            const float levels[8] = {0.3f, 0.9f, 1.6f, 2.6f, 3.4f, 1.2f, 0.7f, 0.3f};
-            h = levels[step < 0 ? 0 : step > 7 ? 7 : step];
-        } else if (x >= 192) {
-            float bump = dsin(x * 2.4f + p1);
-            if (bump > 0.8f) h += (bump - 0.8f) * 1.8f;  // rocks
-        }
-        terrain[(size_t)i] = h;
     }
 }
 
@@ -90,47 +40,12 @@ Env World::env() const {
     e.cells = (int)terrain.size();
     e.cellSize = 0.25f;
     e.width = kWorldWidth;
-    e.waterLevel = 0;
+    e.waterLevel = waterLevel();
     e.wind = {config.wind * 1.5f * dsin(time * kTau / 240.0f), 0};
-    e.thermalFrom = 150;
-    e.thermalTo = 186;
-    e.thermal = config.wind * 1.2f;
+    e.thermalFrom = 155;
+    e.thermalTo = 215;
+    e.thermal = config.wind * 1.2f * daylight();
     return e;
-}
-
-void World::buildFood() {
-    Env e = env();
-    auto add = [&](uint8_t type, float x, float above) {
-        Food f;
-        f.type = type;
-        f.x = f.homeX = wrapX(x);
-        f.y = f.homeY = e.height(x) + above;
-        f.energy = regrowEnergy(type);
-        food.push_back(f);
-    };
-    float d = config.foodDensity;
-    for (int i = 0; i < (int)(520 * d); i++) {
-        float x = rng.range(0, kWorldWidth);
-        if (e.height(x) > 0.05f) add(FoodPlant, x, plantHeight(rng));
-    }
-    for (int i = 0; i < (int)(70 * d); i++) {
-        float x = rng.chance(0.5f) ? rng.range(144, 192) : rng.range(192, 288);
-        add(FoodFruit, x, rng.range(0.6f, 2.0f));
-    }
-    for (int i = 0; i < (int)(110 * d); i++) {
-        float x = rng.range(102, 138);
-        float h = e.height(x);
-        Food f;
-        f.type = FoodAlgae;
-        f.x = f.homeX = x;
-        f.y = f.homeY = rng.range(h + 0.1f, -0.1f);
-        f.energy = regrowEnergy(FoodAlgae);
-        food.push_back(f);
-    }
-    for (int i = 0; i < (int)(50 * d); i++) {
-        float x = rng.range(0, kWorldWidth);
-        add(FoodSpore, x, rng.range(0.8f, 4.0f));
-    }
 }
 
 Creature* World::find(uint32_t id) {
@@ -173,7 +88,7 @@ Creature* World::spawn(const Genome& g, float x, uint32_t parentA, uint32_t pare
     c->msgUp.assign(c->body.segments.size(), 0.0f);
     c->msgDown.assign(c->body.segments.size(), 0.0f);
     c->energy = energy < 0 ? c->maxEnergy() * 0.6f : energy;
-    c->lifespan = rng.range(260, 420);
+    c->lifespan = rng.range(320, 520);
     c->clock = rng.uni();
     c->cooldown = rng.range(4, 10);
     uint32_t parentSpecies = 0;
@@ -234,21 +149,22 @@ void World::releaseRecord(uint32_t id) {
     }
 }
 
-void World::kill(Creature& c) {
+void World::kill(Creature& c, Cause cause) {
     if (c.dead) return;
     c.dead = 1;
     deaths++;
+    died[cause]++;
     for (auto& s : species)
         if (s.id == c.species && s.living > 0 && --s.living == 0) s.extinct = time;
     // Carrion keeps energy in the ecosystem.
     if (std::isfinite(c.center.x) && std::isfinite(c.center.y)) {
-        Food f;
-        f.type = FoodMeat;
+        Item f;
+        f.type = ItemMeat;
         f.x = f.homeX = wrapX(c.center.x);
-        f.y = f.homeY = c.center.y;
+        f.y = c.center.y;
         f.energy = 0.3f * std::max(c.energy, 0.0f) + 12.0f * c.body.mass;
         f.timer = 60;
-        food.push_back(f);
+        items.push_back(f);
     }
     // Which kinds of mutation went along with reproductive success?
     for (int k = 0; k < kMutationKinds; k++)
@@ -257,7 +173,7 @@ void World::kill(Creature& c) {
         mutationStats[kMutationKinds].deaths++;
         mutationStats[kMutationKinds].offspring += (float)c.offspring;
     }
-    if (c.offspring > 0) {
+    if (c.offspring > 0 && std::isfinite(c.center.x)) {
         int key = seedKey(c);
         float score = (float)c.offspring + c.age * 0.001f;
         bool placed = false;
@@ -272,272 +188,53 @@ void World::kill(Creature& c) {
     auto it = records.find(c.id);
     if (it != records.end()) {
         it->second.death = time;
+        it->second.cause = cause;
         it->second.offspring = c.offspring;
         releaseRecord(c.id);
     }
 }
 
 void World::buildGrids() {
-    foodGrid_.assign(kBins, {});
+    plantGrid_.assign(kBins, {});
+    itemGrid_.assign(kBins, {});
     creatureGrid_.assign(kBins, {});
-    for (size_t i = 0; i < food.size(); i++)
-        if (food[i].alive) foodGrid_[(size_t)binOf(food[i].x)].push_back((int)i);
+    for (size_t i = 0; i < plants.size(); i++) plantGrid_[(size_t)binOf(plants[i].x)].push_back((int)i);
+    for (size_t i = 0; i < items.size(); i++)
+        if (items[i].alive) itemGrid_[(size_t)binOf(items[i].x)].push_back((int)i);
     for (size_t i = 0; i < creatures.size(); i++) {
         creatures[i]->center = creatures[i]->body.center();
+        creatures[i]->hidden = camouflage(creatures[i]->genome, creatures[i]->center.x);
         creatureGrid_[(size_t)binOf(creatures[i]->center.x)].push_back((int)i);
     }
 }
 
-// Runs in parallel: may write only to `c`. Other creatures are read through cached
-// values (center, genome, mass) that do not change during this phase.
-void World::senseAndAct(Creature& c, bool thinkNow) {
-    Body& body = c.body;
-    Env e = env();
-    if (thinkNow) {
-        Vec2 head = body.particles[0].p;
-        Vec2 center = body.center();
-        Vec2 vel = body.velocity();
-        float range = body.eyeRange;
-        float diet = c.genome.traits.diet;
-        float bestPlant = range * range, bestMeat = range * range, bestThreat = range * range;
-        Vec2 plant, meat, threat;
-        int reach = (int)(range / kBin) + 1;
-        int home = binOf(head.x);
-        for (int k = -reach; k <= reach; k++) {
-            int b = (home + k + kBins) % kBins;
-            for (int i : foodGrid_[(size_t)b]) {
-                const Food& f = food[(size_t)i];
-                Vec2 d{wrapDx(f.x - head.x), f.y - head.y};
-                float d2 = dot(d, d);
-                if (f.type == FoodMeat) { if (d2 < bestMeat) { bestMeat = d2; meat = d; } }
-                else if (d2 < bestPlant) { bestPlant = d2; plant = d; }
-            }
-            for (int i : creatureGrid_[(size_t)b]) {
-                const Creature& o = *creatures[(size_t)i];
-                if (&o == &c) continue;
-                Vec2 d{wrapDx(o.center.x - head.x), o.center.y - head.y};
-                float d2 = dot(d, d);
-                if (o.genome.traits.diet > 0.45f && o.body.adultMass > body.adultMass * 0.7f) {
-                    if (d2 < bestThreat) { bestThreat = d2; threat = d; }
-                } else if (diet > 0.45f && d2 < bestMeat) {
-                    bestMeat = d2;
-                    meat = d;
-                }
-            }
-        }
-        float f = (float)c.facing;
-        float ground = e.height(center.x);
-        float ahead = e.height(center.x + f * 0.8f) - ground;
-        size_t n = body.segments.size();
-        std::vector<float> up(n, 0), down(n, 0), childSum(n, 0), childCount(n, 0);
-        std::vector<int> jointOf(n, -1);
-        for (size_t j = 0; j < body.joints.size(); j++) jointOf[(size_t)body.joints[j].segment] = (int)j;
-        for (size_t s = 1; s < n; s++) {
-            int p = body.segments[s].parent;
-            childSum[(size_t)p] += c.msgUp[s];
-            childCount[(size_t)p] += 1;
-        }
-        for (size_t s = 0; s < n; s++) {
-            const Segment& seg = body.segments[s];
-            const Particle& a = body.particles[(size_t)seg.a];
-            const Particle& b = body.particles[(size_t)seg.b];
-            const PartGene& gene = c.genome.parts[(size_t)seg.gene];
-            Vec2 t = b.p - a.p;
-            float l = len(t);
-            t = l > 1e-5f ? t * (1 / l) : Vec2{1, 0};
-            Vec2 sv = (a.v + b.v) * 0.5f;
-            Vec2 mid = (a.p + b.p) * 0.5f;
-            float in[kInputs] = {};
-            float phase = c.clock * kTau + seg.phase;
-            in[0] = 1;
-            in[1] = dsin(phase);
-            in[2] = dcos(phase);
-            int ji = jointOf[s];
-            if (ji >= 0) {
-                const Joint& j = body.joints[(size_t)ji];
-                in[3] = f * wrapAngle(j.lastAngle - j.rest) / (j.range + 0.1f);
-                in[4] = clampf(f * j.velocity * 0.1f, -2, 2);
-            }
-            in[5] = (a.contact || b.contact) ? 1.0f : 0.0f;
-            in[6] = t.y;
-            in[7] = f * t.x;
-            in[8] = clampf(f * dot(sv, perp(t)) * 0.3f, -2, 2);
-            in[9] = (mid.y < e.waterLevel && e.height(mid.x) < e.waterLevel) ? 1.0f : 0.0f;
-            in[10] = dtanh(f * plant.x * 0.8f);
-            in[11] = dtanh(plant.y * 1.5f);
-            in[12] = dtanh(f * meat.x * 0.8f);
-            in[13] = dtanh(meat.y * 1.5f);
-            in[14] = dtanh(f * threat.x * 0.8f);
-            in[15] = c.energy / c.maxEnergy() * 2 - 1;
-            in[16] = clampf((center.y - ground) * 0.6f, 0, 2);
-            in[17] = clampf(vel.y * 0.4f, -2, 2);
-            in[18] = (float)seg.depth * 0.3f;
-            in[19] = gene.tagA;
-            in[20] = gene.tagB;
-            in[21] = clampf(f * wrapDx(mid.x - center.x) * 3, -2, 2);
-            in[22] = seg.parent >= 0 ? c.msgDown[(size_t)seg.parent] : 0;
-            in[23] = childCount[s] > 0 ? childSum[s] / childCount[s] : 0;
-            in[24] = clampf(ahead * 2, -2, 2);
-            in[25] = seg.flap;
-            const float* out = c.brain.think((int)s, in, config.lifetimeLearning != 0);
-            if (ji >= 0) {
-                Joint& j = body.joints[(size_t)ji];
-                j.target = j.rest + f * j.range * out[0];
-            }
-            body.segments[s].flapTarget = out[5];
-            up[s] = out[1];
-            down[s] = out[2];
-            if (s == 0) c.wantTurn = out[3] > 0.55f;
-        }
-        c.msgUp = up;
-        c.msgDown = down;
-    }
-    // Turning round stands for rotating through the third dimension: the pose is mirrored.
-    if (c.wantTurn && c.turnCooldown <= 0) {
-        float cx = body.center().x;
-        for (auto& p : body.particles) { p.p.x = 2 * cx - p.p.x; p.v.x = -p.v.x; p.prev = p.p; }
-        for (auto& j : body.joints) { j.rest = -j.rest; j.target = -j.target; j.lastAngle = -j.lastAngle; }
-        // Mirroring can put a limb inside a slope; lift the whole body out without
-        // giving it any velocity.
-        float lift = 0;
-        for (auto& p : body.particles) lift = std::max(lift, e.height(p.p.x) - (p.p.y - p.radius));
-        for (auto& p : body.particles) { p.p.y += lift; p.prev.y += lift; p.v.y = 0; }
-        c.facing = (int8_t)-c.facing;
-        c.turnCooldown = 2.0f;
-        c.wantTurn = 0;
-        c.energy -= 0.3f * body.mass;
-    }
-    c.clock += c.genome.traits.frequency * kDt;
-    c.clock -= std::floor(c.clock);
-    stepBody(body, e, kDt, kSubsteps);
-}
-
-// Serial: metabolism, feeding, biting, growth and measurement.
-void World::interact(Creature& c) {
-    Body& body = c.body;
-    c.center = body.center();
-    if (!std::isfinite(c.center.x) || !std::isfinite(c.center.y)) { c.energy = 0; kill(c); return; }
-    if (c.center.x < 0 || c.center.x >= kWorldWidth) {
-        float shift = wrapX(c.center.x) - c.center.x;
-        for (auto& p : body.particles) { p.p.x += shift; p.prev.x += shift; }
-        c.center.x += shift;
-    }
-    c.age += kDt;
-    c.cooldown -= kDt;
-    c.turnCooldown -= kDt;
-    c.biteCooldown -= kDt;
-    c.grace -= kDt;
-
-    float root = std::sqrt(body.mass + 0.05f);
-    float basal = 0.05f + 0.13f * root * std::sqrt(root)              // tissue, mass^0.75
-                  + 0.008f * (float)body.segments.size()                // coordination
-                  + 0.00012f * (float)(c.brain.links.size() * body.segments.size())  // nerves
-                  + 0.20f * body.membraneArea                           // membrane upkeep
-                  + 0.006f * body.eyeRange;                             // eyes
-    if (c.grace > 0) basal *= 0.6f;
-    float strengthCost = 0;
-    for (auto& j : body.joints) strengthCost += j.maxTorque * 0.0008f;
-    c.energy -= (basal + strengthCost) * kDt + body.work * 0.006f;
-    body.work = 0;
-
-    if (c.growth < 1.0f && c.energy > c.maxEnergy() * 0.25f) {
-        float next = std::min(1.0f, c.growth + 0.025f * kDt);
-        float before = body.mass;
-        // Resize a few times per second; masses and lengths move together.
-        if (tick % 15 == 0 || next >= 1.0f) {
-            next = std::min(1.0f, c.growth + 0.025f * kDt * 15);
-            setGrowth(body, next);
-            c.growth = next;
-            c.energy -= std::max(0.0f, body.mass - before) * 6.0f;
-        }
-    }
-
-    // Behaviour measurements.
-    Env e = env();
-    Behaviour& b = c.behaviour;
-    bool touching = false;
-    float lowest = 1e9f;
-    for (auto& p : body.particles) {
-        touching |= p.contact != 0;
-        // Over a lake the water surface counts as the floor, so floating is not flying.
-        float floor = std::max(e.height(p.p.x), e.waterLevel);
-        if (e.height(p.p.x) >= e.waterLevel) floor = e.height(p.p.x);
-        lowest = std::min(lowest, p.p.y - p.radius - floor);
-    }
-    bool wet = c.center.y < e.waterLevel && e.height(c.center.x) < e.waterLevel;
-    b.observed += kDt;
-    b.distance += std::fabs(wrapDx(c.center.x - c.lastX));
-    c.lastX = c.center.x;
-    if (wet) b.water += kDt;
-    if (!touching && !wet && lowest > 0.15f) {
-        if (b.airBout == 0) b.boutStartY = c.center.y;
-        b.airBout += kDt;
-        b.air += kDt;
-        b.longestAir = std::max(b.longestAir, b.airBout);
-        b.airClimb = std::max(b.airClimb, c.center.y - b.boutStartY);
-    } else {
-        b.airBout = 0;
-    }
-
-    // Feeding with the mouth: the near end of the root segment.
-    const Particle& mouth = body.particles[0];
-    float reach = mouth.radius + 0.2f;
-    float diet = c.genome.traits.diet;
-    float plantYield = 1.0f - 0.85f * diet * diet;
-    float meatYield = 1.0f - 0.85f * (1 - diet) * (1 - diet);
-    int home = binOf(mouth.p.x);
-    for (int k = -1; k <= 1; k++) {
-        for (int i : foodGrid_[(size_t)((home + k + kBins) % kBins)]) {
-            Food& f = food[(size_t)i];
-            if (!f.alive) continue;
-            float dx = wrapDx(f.x - mouth.p.x), dy = f.y - mouth.p.y;
-            if (dx * dx + dy * dy > reach * reach || c.energy >= c.maxEnergy()) continue;
-            c.energy = std::min(c.maxEnergy(), c.energy + f.energy * (f.type == FoodMeat ? meatYield : plantYield));
-            f.alive = 0;
-            float season = 1.0f + 0.5f * dsin(time * kTau / 600.0f);
-            f.timer = rng.range(25, 70) * season;
-        }
-        if (diet <= 0.45f || c.biteCooldown > 0) continue;
-        for (int i : creatureGrid_[(size_t)((home + k + kBins) % kBins)]) {
-            Creature& o = *creatures[(size_t)i];
-            if (&o == &c || o.dead || c.biteCooldown > 0) continue;
-            for (auto& p : o.body.particles) {
-                float dx = wrapDx(p.p.x - mouth.p.x), dy = p.p.y - mouth.p.y;
-                float r = reach * 0.6f + p.radius;
-                if (dx * dx + dy * dy > r * r) continue;
-                float damage = std::min(o.energy, 14.0f * diet * (0.4f + body.mass));
-                o.energy -= damage;
-                c.energy = std::min(c.maxEnergy(), c.energy + damage * 0.75f * meatYield);
-                c.biteCooldown = 0.8f;
-                if (o.energy <= 0) kill(o);
-                break;
-            }
-        }
-    }
-    if (c.energy <= 0 || c.age > c.lifespan) kill(c);
-}
-
 void World::reproduce(Creature& c) {
     const Traits& t = c.genome.traits;
-    if (c.dead || c.growth < 0.95f || c.age < 8 || c.cooldown > 0) return;
+    if (c.dead || c.growth < 0.95f || c.age < 8 || c.cooldown > 0 || c.sick > 0) return;
     if (c.energy < t.threshold * c.maxEnergy()) return;
     if ((int)creatures.size() >= config.maxPopulation) return;
     Creature* mate = nullptr;
     if (config.sexual) {
-        float best = 16;
-        for (auto& o : creatures) {
-            if (o.get() == &c || o->dead || o->age < 8 || o->energy < o->maxEnergy() * 0.35f) continue;
-            float dx = wrapDx(o->center.x - c.center.x), dy = o->center.y - c.center.y;
-            float d2 = dx * dx + dy * dy;
-            if (d2 < best && geneticDistance(c.genome, o->genome) < kCompatibility) { best = d2; mate = o.get(); }
-        }
+        // Nearby and compatible; choosy parents favour showy partners.
+        float best = -1e9f;
+        int home = binOf(c.center.x);
+        for (int k = -1; k <= 1; k++)
+            for (int i : creatureGrid_[(size_t)((home + k + kBins) % kBins)]) {
+                Creature& o = *creatures[(size_t)i];
+                if (&o == &c || o.dead || o.age < 8 || o.energy < o.maxEnergy() * 0.35f) continue;
+                float dx = wrapDx(o.center.x - c.center.x), dy = o.center.y - c.center.y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 >= 25 || geneticDistance(c.genome, o.genome) >= kCompatibility) continue;
+                float score = 3.0f * t.choosy * o.genome.traits.display - d2 / 25.0f;
+                if (score > best) { best = score; mate = &o; }
+            }
     }
     Genome g = mate ? crossover(c.genome, mate->genome, rng) : c.genome;
     uint32_t mutations = mutate(g, rng, config.mutationRate);
     if (mate) { mutations |= MutSexual; crossovers++; }
     float share = c.energy * t.invest;
     c.energy -= share;
-    c.cooldown = 8;
+    c.cooldown = 10;
     c.offspring++;
     births++;
     if (mate) {
@@ -554,40 +251,6 @@ void World::reproduce(Creature& c) {
     // Morphological innovation protection: a changed body gets time to adapt before
     // paying full running costs.
     if (config.juvenileGrace && (mutations & (MutNewPart | MutNewLink | MutLostLink))) child->grace = 30;
-}
-
-void World::respawnFood() {
-    Env e = env();
-    size_t w = 0;
-    for (size_t i = 0; i < food.size(); i++) {
-        Food& f = food[i];
-        if (f.type == FoodMeat) {
-            f.timer -= kDt;
-            if (f.timer <= 0 || !f.alive) continue;
-            float floor = e.height(f.x) + 0.06f;
-            if (f.y > floor) f.y = std::max(floor, f.y - 1.0f * kDt);  // sinks or falls
-        } else if (!f.alive) {
-            f.timer -= kDt;
-            if (f.timer <= 0) {
-                f.alive = 1;
-                f.energy = regrowEnergy(f.type);
-                // Regrows nearby rather than in place, so grazing means moving.
-                if (f.type == FoodPlant) {
-                    float x = wrapX(f.homeX + rng.range(-3, 3));
-                    if (e.height(x) > 0.05f) { f.x = x; f.y = e.height(x) + plantHeight(rng); }
-                } else if (f.type == FoodSpore) {
-                    f.x = wrapX(f.homeX + rng.range(-10, 10));
-                    f.y = e.height(f.x) + rng.range(0.8f, 4.0f);
-                }
-            }
-        } else if (f.type == FoodSpore) {
-            f.x = wrapX(f.x + e.wind.x * 0.25f * kDt);
-            float floor = e.height(f.x) + 0.6f;
-            if (f.y < floor) f.y = floor;
-        }
-        food[w++] = f;
-    }
-    food.resize(w);
 }
 
 // Extinction guard. Reseeds mostly from a bank of past breeders, one per niche.
@@ -609,17 +272,21 @@ void World::refill() {
 
 void World::step(int n) {
     for (int it = 0; it < n; it++) {
+        updateClimate();
         buildGrids();
         bool think = (tick & 1) == 0;
         pool_->run((int)creatures.size(), [&](int i) { senseAndAct(*creatures[(size_t)i], think); });
+        collide();
         for (size_t i = 0; i < creatures.size(); i++)
             if (!creatures[i]->dead) interact(*creatures[i]);
+        if (tick % 30 == 0) updateDisease();
         size_t existing = creatures.size();
         for (size_t i = 0; i < existing; i++) reproduce(*creatures[i]);
         creatures.erase(std::remove_if(creatures.begin(), creatures.end(),
                                        [](const std::unique_ptr<Creature>& c) { return c->dead != 0; }),
                         creatures.end());
-        respawnFood();
+        updateItems();
+        if (tick % 30 == 15) updatePlants();
         if (tick % 30 == 0) refill();
         time += kDt;
         tick++;
@@ -675,7 +342,27 @@ Sample World::measure() const {
         for (auto& seg : c->body.segments) plan = (plan ^ (uint32_t)(seg.parent + 2 + 17 * seg.a)) * 16777619u;
         if (std::find(plans.begin(), plans.end(), plan) == plans.end()) plans.push_back(plan);
     }
+    for (auto& c : creatures) {
+        s.armor += c->body.armor;
+        s.spike += c->body.spike;
+        s.coat += c->body.coat;
+        s.jaw += c->genome.traits.jaw;
+        s.night += c->genome.traits.night;
+        s.camouflage += camouflage(c->genome, c->center.x);
+    }
+    for (auto& p : plants) {
+        s.plantToxin += p.genes.toxin;
+        s.plantTough += p.genes.tough;
+        s.plantHeight += p.genes.height;
+    }
+    s.plants = (float)plants.size();
+    float np = std::max(1.0f, s.plants);
+    s.plantToxin /= np;
+    s.plantTough /= np;
+    s.plantHeight /= np;
+    for (int i = 0; i < kCauses; i++) s.died[i] = (float)died[i];
     float n = std::max(1.0f, s.population);
+    s.armor /= n; s.spike /= n; s.coat /= n; s.jaw /= n; s.night /= n; s.camouflage /= n;
     s.segments /= n; s.mass /= n; s.membrane /= n; s.diet /= n;
     s.airborne /= n; s.aquatic /= n; s.speed /= n;
     s.bodyPlans = (float)plans.size();
@@ -695,7 +382,8 @@ uint64_t World::hash() const {
         mix(c->energy);
         for (auto& p : c->body.particles) { mix(p.p.x); mix(p.p.y); }
     }
-    for (auto& f : food) { mix(f.x); mix((float)f.alive); }
+    for (auto& f : items) { mix(f.x); mix((float)f.alive); }
+    for (auto& p : plants) { mix(p.x); mix(p.energy); }
     return h;
 }
 

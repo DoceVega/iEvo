@@ -6,9 +6,14 @@ struct Snapshot {
     var segments: [IEvoSegment] = []
     var food: [IEvoFood] = []
     var briefs: [IEvoBrief] = []
+    var looks: [IEvoLook] = []
+    var plants: [IEvoPlant] = []
+    var regions: [IEvoRegion] = []
+    var climate = IEvoClimate()
+    var temperature: Float = 15   // where the camera is
     var terrain: [Float] = []
     var status = IEvoStatus()
-    var worldWidth: Float = 240
+    var worldWidth: Float = 480
 }
 
 /// Owns the simulation thread. All access to the core goes through `withWorld`.
@@ -21,6 +26,8 @@ final class SimEngine {
     private(set) var status = IEvoStatus()
     var selected: UInt32 = 0
     var follow = false
+    private(set) var climate = IEvoClimate()
+    @ObservationIgnored var cameraX: Float = 40
 
     @ObservationIgnored private var world: OpaquePointer
     @ObservationIgnored private let worldLock = NSLock()
@@ -98,10 +105,10 @@ final class SimEngine {
             var ticks = 0
             if !paused && active {
                 if speed == 0 {
-                    ticks = 12
+                    ticks = 6
                 } else {
                     owed = min(owed + elapsed * 60 * speed, 60 * speed * 0.1 + 1)
-                    ticks = min(Int(owed), 12)
+                    ticks = min(Int(owed), 6)
                     owed -= Double(ticks)
                 }
             }
@@ -115,10 +122,12 @@ final class SimEngine {
             }
             if now.timeIntervalSince(lastReport) > 0.5 {
                 let rate = Double(ticksSinceReport) / 60 / now.timeIntervalSince(lastReport)
-                let status = snapshot().status
+                let shot = snapshot()
+                let (status, climate) = (shot.status, shot.climate)
                 DispatchQueue.main.async {
                     self.achievedSpeed = rate
                     self.status = status
+                    self.climate = climate
                 }
                 lastReport = now
                 ticksSinceReport = 0
@@ -133,15 +142,26 @@ final class SimEngine {
             var s = Snapshot()
             s.worldWidth = ievo_world_width()
             ievo_status(w, &s.status)
-            s.segments = Array(unsafeUninitializedCapacity: 8192) { buffer, count in
-                count = Int(ievo_segments(w, buffer.baseAddress, 8192))
+            s.segments = Array(unsafeUninitializedCapacity: 16384) { buffer, count in
+                count = Int(ievo_segments(w, buffer.baseAddress, 16384))
+            }
+            s.looks = Array(unsafeUninitializedCapacity: 1024) { buffer, count in
+                count = Int(ievo_looks(w, buffer.baseAddress, 1024))
             }
             s.food = Array(unsafeUninitializedCapacity: 4096) { buffer, count in
                 count = Int(ievo_food(w, buffer.baseAddress, 4096))
             }
-            s.briefs = Array(unsafeUninitializedCapacity: 512) { buffer, count in
-                count = Int(ievo_creatures(w, buffer.baseAddress, 512))
+            s.plants = Array(unsafeUninitializedCapacity: 8192) { buffer, count in
+                count = Int(ievo_plants(w, buffer.baseAddress, 8192))
             }
+            s.regions = Array(unsafeUninitializedCapacity: 16) { buffer, count in
+                count = Int(ievo_regions(buffer.baseAddress, 16))
+            }
+            s.briefs = Array(unsafeUninitializedCapacity: 1024) { buffer, count in
+                count = Int(ievo_creatures(w, buffer.baseAddress, 1024))
+            }
+            ievo_climate(w, &s.climate)
+            s.temperature = ievo_temperature(w, cameraX)
             s.terrain = Array(unsafeUninitializedCapacity: 2048) { buffer, count in
                 count = min(2048, Int(ievo_terrain(w, buffer.baseAddress, 2048)))
             }
@@ -218,12 +238,20 @@ final class SimEngine {
         }
     }
 
-    func body(_ id: UInt32) -> [IEvoSegment] {
+    func body(_ id: UInt32) -> (segments: [IEvoSegment], look: IEvoLook) {
         withWorld { w in
-            Array(unsafeUninitializedCapacity: 32) { buffer, count in
-                count = Int(ievo_body_preview(w, id, buffer.baseAddress, 32))
+            var look = IEvoLook()
+            let segments = Array<IEvoSegment>(unsafeUninitializedCapacity: 32) { buffer, count in
+                count = Int(ievo_body_preview(w, id, buffer.baseAddress, 32, &look))
             }
+            return (segments, look)
         }
+    }
+
+    /// Shapes the environment, never a species.
+    func startEvent(_ type: UInt32) {
+        let x = cameraX
+        withWorld { ievo_start_event($0, type, x) }
     }
 
     func ancestors(_ id: UInt32) -> [UInt32] {
@@ -270,7 +298,7 @@ final class SimEngine {
 
     func mutationStats() -> [Float] {
         withWorld { w in
-            var out = [Float](repeating: 0, count: 18)
+            var out = [Float](repeating: 0, count: 20)
             ievo_mutation_stats(w, &out)
             return out
         }

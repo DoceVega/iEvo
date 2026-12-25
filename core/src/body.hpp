@@ -17,6 +17,7 @@ struct Segment {
     int parent = -1;        // parent segment
     int gene = 0;           // index into genome.parts
     float length = 0.2f, adultLength = 0.2f, thickness = 0.05f, span = 0, mass = 0, density = 0.9f;
+    float armor = 0, spike = 0, coat = 0;
     float phase = 0;
     // Wing stroke out of the screen plane (a mirrored pair beats together): angle, rate,
     // target and the muscle torque available. Only meaningful for wide membranes.
@@ -37,6 +38,7 @@ struct Body {
     std::vector<Segment> segments;
     std::vector<Joint> joints;
     float adultMass = 0, mass = 0, membraneArea = 0, eyeRange = 1;
+    float surface = 0, coat = 0, armor = 0, spike = 0;  // skin area (m^2) and area-weighted organ levels
     float work = 0;  // muscle energy used since last collected
     Vec2 center() const;
     Vec2 velocity() const;

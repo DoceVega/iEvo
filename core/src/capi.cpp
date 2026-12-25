@@ -22,14 +22,41 @@ const Genome* genomeOf(const World& w, uint32_t id) {
 
 const Creature* living(const World& w, uint32_t id) { return const_cast<World&>(w).find(id); }
 
-int emitSegments(const Body& b, const Genome& g, uint32_t id, float offset, IEvoSegment* out, int n, int cap) {
+int emitSegments(const Body& b, uint32_t id, IEvoSegment* out, int n, int cap) {
+    std::vector<uint8_t> parent(b.segments.size(), 0);
+    for (auto& s : b.segments)
+        if (s.parent >= 0) parent[(size_t)s.parent] = 1;
     for (size_t i = 0; i < b.segments.size() && n < cap; i++) {
         const Segment& s = b.segments[i];
         const Vec2 a = b.particles[(size_t)s.a].p, c = b.particles[(size_t)s.b].p;
-        out[n++] = {a.x + offset, a.y, c.x + offset, c.y, s.thickness * 0.5f, s.span,
-                    g.parts[(size_t)s.gene].hue, g.traits.diet, s.flap, id, i == 0 ? 1u : 0u};
+        float r = s.thickness * 0.5f;
+        float ra = std::max(r, b.particles[(size_t)s.a].radius * 0.9f);
+        float rb = parent[i] ? r : r * 0.65f;  // limb tips taper
+        uint32_t flags = (i == 0 ? 1u : 0u) | (parent[i] ? 0u : 2u);
+        out[n++] = {a.x, a.y, c.x, c.y, ra, rb, s.span, s.flap, s.armor, s.spike, s.coat,
+                    b.particles[(size_t)s.b].grip, id, flags};
     }
     return n;
+}
+
+IEvoLook lookOf(const Genome& g, const Body& b, uint32_t id) {
+    const Traits& t = g.traits;
+    IEvoLook l{};
+    l.id = id;
+    l.count = (uint32_t)b.segments.size();
+    l.facing = 1;
+    l.hue = t.hue;
+    l.saturation = t.saturation;
+    l.value = t.value;
+    l.pattern = t.pattern;
+    l.diet = t.diet;
+    l.jaw = t.jaw;
+    l.eye = b.eyeRange;
+    l.night = t.night;
+    l.display = t.display;
+    l.fat = t.fat;
+    l.health = l.energy = l.growth = 1;
+    return l;
 }
 
 int64_t copyBytes(const std::vector<uint8_t>& data, uint8_t* out, int64_t capacity) {
@@ -44,7 +71,8 @@ extern "C" {
 IEvoConfig ievo_default_config(void) {
     Config c;
     return {c.seed, c.founders, c.maxPopulation, c.minPopulation, c.threads, c.mutationRate, c.foodDensity,
-            c.wind, c.lifetimeLearning, c.sexual, c.seedBank, c.juvenileGrace};
+            c.wind, c.disasters, c.predation, c.climate, c.lifetimeLearning, c.sexual, c.seedBank, c.juvenileGrace,
+            c.disease};
 }
 
 IEvoWorld* ievo_create(const IEvoConfig* in) {
@@ -61,6 +89,10 @@ IEvoWorld* ievo_create(const IEvoConfig* in) {
     c.sexual = in->sexual != 0;
     c.seedBank = in->seedBank != 0;
     c.juvenileGrace = in->juvenileGrace != 0;
+    c.disasters = in->disasters;
+    c.predation = in->predation;
+    c.climate = in->climate;
+    c.disease = in->disease != 0;
     return new IEvoWorld(c);
 }
 
@@ -71,10 +103,12 @@ float ievo_world_width(void) { return kWorldWidth; }
 void ievo_status(const IEvoWorld* h, IEvoStatus* out) {
     const World& w = h->world;
     *out = {w.time, (uint32_t)w.creatures.size(), 0, w.births, w.deaths, w.reseeds, w.randomFounders,
-            w.crossovers, 0, w.env().wind.x};
+            w.crossovers, 0, w.env().wind.x, 0, {}};
     for (auto& s : w.species)
         if (s.living) out->species++;
     for (auto& c : w.creatures) out->maxGeneration = std::max(out->maxGeneration, c->generation);
+    out->plants = (uint32_t)w.plants.size();
+    for (int i = 0; i < kCauses; i++) out->died[i] = w.died[i];
 }
 
 int32_t ievo_terrain(const IEvoWorld* h, float* out, int32_t cap) {
@@ -85,15 +119,69 @@ int32_t ievo_terrain(const IEvoWorld* h, float* out, int32_t cap) {
 
 int32_t ievo_segments(const IEvoWorld* h, IEvoSegment* out, int32_t cap) {
     int n = 0;
-    for (auto& c : h->world.creatures) n = emitSegments(c->body, c->genome, c->id, 0, out, n, cap);
+    for (auto& c : h->world.creatures) n = emitSegments(c->body, c->id, out, n, cap);
+    return n;
+}
+
+/* Same order as ievo_segments, so `first` indexes into that array. */
+int32_t ievo_looks(const IEvoWorld* h, IEvoLook* out, int32_t cap) {
+    int n = 0;
+    uint32_t first = 0;
+    for (auto& c : h->world.creatures) {
+        if (n >= cap) break;
+        IEvoLook l = lookOf(c->genome, c->body, c->id);
+        l.first = first;
+        first += l.count;
+        l.species = c->species;
+        l.sick = c->sick > 0;
+        l.facing = c->facing > 0 ? 1u : 0u;
+        l.x = c->center.x;
+        l.y = c->center.y;
+        l.health = clampf(c->health, 0, 1);
+        l.energy = clampf(c->energy / c->maxEnergy(), 0, 1);
+        l.growth = c->growth;
+        l.age = c->age;
+        out[n++] = l;
+    }
     return n;
 }
 
 int32_t ievo_food(const IEvoWorld* h, IEvoFood* out, int32_t cap) {
     int n = 0;
-    for (auto& f : h->world.food)
+    for (auto& f : h->world.items)
         if (f.alive && n < cap) out[n++] = {f.x, f.y, f.type};
     return n;
+}
+
+int32_t ievo_plants(const IEvoWorld* h, IEvoPlant* out, int32_t cap) {
+    int n = 0;
+    float water = h->world.waterLevel();
+    for (auto& p : h->world.plants) {
+        if (n >= cap) break;
+        out[n++] = {p.x, p.y, p.top(water), p.energy / p.capacity(), p.genes.tough, p.genes.toxin, p.genes.hue,
+                    p.y < water ? 1u : 0u};
+    }
+    return n;
+}
+
+void ievo_climate(const IEvoWorld* h, IEvoClimate* out) {
+    const World& w = h->world;
+    float phase = w.time / kDayLength;
+    *out = {w.daylight(), phase - std::floor(phase), w.season(), w.waterLevel(), w.eventStrength(),
+            w.event.x, w.event.radius, w.event.type};
+}
+
+int32_t ievo_regions(IEvoRegion* out, int32_t cap) {
+    int n = 0;
+    for (auto& r : kRegions)
+        if (n < cap) out[n++] = {r.from, r.to, r.temperature, r.biome};
+    return n;
+}
+
+float ievo_temperature(const IEvoWorld* h, float x) { return h->world.temperature(x); }
+
+void ievo_start_event(IEvoWorld* h, uint32_t type, float x) {
+    if (type >= 1 && type <= 5) h->world.startEvent((EventType)type, x);
 }
 
 int32_t ievo_creatures(const IEvoWorld* h, IEvoBrief* out, int32_t cap) {
@@ -125,6 +213,17 @@ int32_t ievo_creature_info(const IEvoWorld* h, uint32_t id, IEvoCreatureInfo* o)
     o->diet = r.genome.traits.diet;
     o->frequency = r.genome.traits.frequency;
     o->mutability = r.genome.traits.mutability;
+    const Traits& tr = r.genome.traits;
+    o->jaw = tr.jaw;
+    o->gut = tr.gut;
+    o->resist = tr.resist;
+    o->immunity = tr.immunity;
+    o->fat = tr.fat;
+    o->night = tr.night;
+    o->smell = tr.smell;
+    o->display = tr.display;
+    o->choosy = tr.choosy;
+    o->cause = r.cause;
     const Creature* c = living(w, id);
     if (!c) {
         Body b = develop(r.genome, {0, 0}, 1);
@@ -132,6 +231,9 @@ int32_t ievo_creature_info(const IEvoWorld* h, uint32_t id, IEvoCreatureInfo* o)
         o->mass = b.mass;
         o->membrane = b.membraneArea;
         o->eyeRange = b.eyeRange;
+        o->armor = b.armor;
+        o->spike = b.spike;
+        o->coat = b.coat;
         std::snprintf(o->behaviour, sizeof o->behaviour, "ancestor");
         return 1;
     }
@@ -143,6 +245,14 @@ int32_t ievo_creature_info(const IEvoWorld* h, uint32_t id, IEvoCreatureInfo* o)
     o->mass = c->body.mass;
     o->membrane = c->body.membraneArea;
     o->eyeRange = c->body.eyeRange;
+    o->armor = c->body.armor;
+    o->spike = c->body.spike;
+    o->coat = c->body.coat;
+    o->health = c->health;
+    o->sick = c->sick > 0;
+    w.comfort(*c, o->coldBelow, o->hotAbove);
+    o->temperature = w.temperature(c->center.x);
+    o->camouflage = w.camouflage(c->genome, c->center.x);
     float t = std::max(c->behaviour.observed, 1.0f);
     o->speed = c->behaviour.distance / t;
     o->airFraction = c->behaviour.air / t;
@@ -169,18 +279,19 @@ int32_t ievo_ancestors(const IEvoWorld* h, uint32_t id, uint32_t* out, int32_t c
     return n;
 }
 
-int32_t ievo_body_preview(const IEvoWorld* h, uint32_t id, IEvoSegment* out, int32_t cap) {
+int32_t ievo_body_preview(const IEvoWorld* h, uint32_t id, IEvoSegment* out, int32_t cap, IEvoLook* look) {
     const Genome* g = genomeOf(h->world, id);
     if (!g) return 0;
     Body b = develop(*g, {0, 0}, 1);
-    return emitSegments(b, *g, id, 0, out, 0, cap);
+    if (look) *look = lookOf(*g, b, id);
+    return emitSegments(b, id, out, 0, cap);
 }
 
 int32_t ievo_genome_text(const IEvoWorld* h, uint32_t id, char* out, int32_t cap) {
     const Genome* g = genomeOf(h->world, id);
     if (!g || cap <= 0) return 0;
     std::string s;
-    char line[220];
+    char line[260];
     auto add = [&] { s += line; s += '\n'; };
     auto name = [&](uint32_t pid) {
         for (size_t i = 0; i < g->parts.size(); i++)
@@ -192,8 +303,9 @@ int32_t ievo_genome_text(const IEvoWorld* h, uint32_t id, char* out, int32_t cap
     for (size_t i = 0; i < g->parts.size(); i++) {
         const PartGene& p = g->parts[i];
         std::snprintf(line, sizeof line,
-                      "P%zu  len %.2f m  thick %.3f  membrane %.2f  density %.2f  strength %.2f  range %.2f  eye %.1f  x%d",
-                      i, p.length, p.thickness, p.span, p.density, p.strength, p.jointRange, p.eye, p.maxRepeat);
+                      "P%zu  len %.2f m  thick %.3f  membrane %.2f  strength %.2f  range %.2f  eye %.1f  armor %.2f  spine %.2f  pelt %.2f  x%d",
+                      i, p.length, p.thickness, p.span, p.strength, p.jointRange, p.eye, p.armor, p.spike, p.coat,
+                      p.maxRepeat);
         add();
     }
     std::snprintf(line, sizeof line, "GROWTH RULES (%zu)", g->links.size());
@@ -215,6 +327,12 @@ int32_t ievo_genome_text(const IEvoWorld* h, uint32_t id, char* out, int32_t cap
     add();
     std::snprintf(line, sizeof line, "TRAITS  diet %.2f  rhythm %.2f Hz  invest %.2f  breed at %.2f  mutability %.2f",
                   t.diet, t.frequency, t.invest, t.threshold, t.mutability);
+    add();
+    std::snprintf(line, sizeof line, "ORGANS  jaw %.2f  gut %.2f  toxin resistance %.2f  immunity %.2f  fat %.2f",
+                  t.jaw, t.gut, t.resist, t.immunity, t.fat);
+    add();
+    std::snprintf(line, sizeof line, "SENSES  night vision %.2f  smell %.2f   DISPLAY %.2f  choosiness %.2f",
+                  t.night, t.smell, t.display, t.choosy);
     add();
     int n = std::min<int>(cap - 1, (int)s.size());
     std::memcpy(out, s.data(), (size_t)n);
@@ -256,7 +374,7 @@ int32_t ievo_history(const IEvoWorld* h, IEvoSample* out, int32_t cap) {
     return n;
 }
 
-void ievo_mutation_stats(const IEvoWorld* h, float out[18]) {
+void ievo_mutation_stats(const IEvoWorld* h, float out[20]) {
     for (int i = 0; i <= kMutationKinds; i++) {
         const MutationStat& m = h->world.mutationStats[i];
         out[2 * i] = m.deaths;

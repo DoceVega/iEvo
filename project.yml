@@ -11,6 +11,7 @@ settings:
     # Keep floating point identical to the desktop builds used for experiments.
     OTHER_CPLUSPLUSFLAGS: ["$(inherited)", "-ffp-contract=off", "-fno-fast-math"]
     GCC_OPTIMIZATION_LEVEL: "3"
+    LLVM_LTO: "YES_THIN"
 targets:
   iEvo:
     type: application
@@ -27,8 +28,8 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: app/Sources/Bridging.h
         HEADER_SEARCH_PATHS: ["$(SRCROOT)/core/include"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "0.1"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2"
+        CURRENT_PROJECT_VERSION: "2"
         GENERATE_INFOPLIST_FILE: true
         INFOPLIST_KEY_UILaunchScreen_Generation: true
         INFOPLIST_KEY_UIFileSharingEnabled: true
